@@ -23,6 +23,10 @@ pub struct Prepared {
     classpath: Vec<PathBuf>,
 }
 
+/// OpenAL із пакета openal-soft. Збірка від LWJGL 3.4.3 для FreeBSD не завантажується:
+/// вона потребує tss_get, але не привʼязана до libstdthreads.
+const FREEBSD_OPENAL: &str = "/usr/local/lib/libopenal.so.1";
+
 fn fmt_mb(bytes: u64) -> String {
     format!("{:.1} МБ", bytes as f64 / 1048576.0)
 }
@@ -32,8 +36,14 @@ pub async fn prepare(m: &Manifest, settings: &Settings, check_hash: bool, rep: s
     rep.stage("Отримуємо версію гри…", 0.02);
     let profile = mojang::load_profile(&m.minecraft, &m.loader.kind, &m.loader.version).await?;
 
+    if cfg!(target_os = "freebsd") && !std::path::Path::new(FREEBSD_OPENAL).exists() {
+        bail!("Для звуку потрібен OpenAL. Встанови його командою: sudo pkg install openal-soft");
+    }
+
     // Java
-    let java = if settings.java_path.trim().is_empty() {
+    let java = if cfg!(target_os = "freebsd") && settings.java_path.trim().is_empty() {
+        mojang::system_java(&profile)?
+    } else if settings.java_path.trim().is_empty() {
         let component = mojang::java_component(&profile);
         let exe = mojang::java_exe(&component);
         // Позначка про перевірену Java: без неї (старі встановлення могли зіпсуватися) звіряємо всі хеші.
@@ -55,6 +65,9 @@ pub async fn prepare(m: &Manifest, settings: &Settings, check_hash: bool, rep: s
 
     // Бібліотеки й клієнт
     let mut libs = mojang::libraries(&profile);
+    if cfg!(target_os = "freebsd") {
+        libs.extend(mojang::freebsd_natives(&profile).await?);
+    }
     let client = mojang::client_jar(&profile)?;
     let classpath: Vec<PathBuf> = libs.iter().map(|d| d.path.clone()).chain(std::iter::once(client.path.clone())).collect();
     libs.push(client);
@@ -126,6 +139,12 @@ fn server_arg_allowed(a: &str) -> bool {
         return !prop.is_empty() && !forbidden.iter().any(|f| prop.starts_with(f));
     }
     false
+}
+
+/// OpenJDK для FreeBSD зібрано без ZGC, і з цими параметрами Java не стартує. Без них працює звичайний G1.
+fn is_zgc_arg(a: &str) -> bool {
+    let name = a.trim_start_matches("-XX:").trim_start_matches(['+', '-']);
+    a.starts_with("-XX:") && (name == "UseZGC" || name.starts_with('Z'))
 }
 
 /// Рядок аргументів від користувача з урахуванням лапок.
@@ -218,7 +237,10 @@ pub fn spawn(p: &Prepared, m: &Manifest, s: &Settings, acc: &Account, on_line: i
     args.push(format!("-Daltherra.relaunch={}", paths::relaunch_flag().display()));
     // Відбиток збірки, з якою запущено гру: сервер порівнює його з поточним і попереджає про оновлення.
     args.push(format!("-Daltherra.build={}", crate::manifest::fingerprint(&m.files)));
-    args.extend(split_args(&m.jvm_args).into_iter().filter(|a| server_arg_allowed(a)));
+    args.extend(split_args(&m.jvm_args).into_iter().filter(|a| server_arg_allowed(a) && !(cfg!(target_os = "freebsd") && is_zgc_arg(a))));
+    if cfg!(target_os = "freebsd") {
+        args.push(format!("-Dorg.lwjgl.openal.libname={FREEBSD_OPENAL}"));
+    }
     args.extend(split_args(&s.jvm_args));
     expand(p.profile.json.get("arguments").and_then(|a| a.get("jvm")), &vars, &features, &mut args);
     if let Some(extra) = &p.profile.extra {
@@ -268,7 +290,15 @@ pub fn spawn(p: &Prepared, m: &Manifest, s: &Settings, acc: &Account, on_line: i
 
 #[cfg(test)]
 mod tests {
-    use super::server_arg_allowed as ok;
+    use super::{is_zgc_arg, server_arg_allowed as ok};
+
+    #[test]
+    fn zgc_args() {
+        assert!(is_zgc_arg("-XX:+UseZGC"));
+        assert!(is_zgc_arg("-XX:+ZGenerational"));
+        assert!(!is_zgc_arg("-XX:+UseG1GC"));
+        assert!(!is_zgc_arg("-Xss2M"));
+    }
 
     #[test]
     fn server_jvm_args() {

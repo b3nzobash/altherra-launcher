@@ -9,12 +9,14 @@ use std::path::PathBuf;
 
 const VERSION_MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 const JAVA_MANIFEST: &str = "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+/// Тут LWJGL публікує бібліотеки для FreeBSD: у version.json від Mojang їх немає.
+const MAVEN_CENTRAL: &str = "https://repo1.maven.org/maven2";
 const RESOURCES: &str = "https://resources.download.minecraft.net";
 
 // ---------- Платформа ----------
 
 pub fn os_name() -> &'static str {
-    if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "osx" } else { "linux" }
+    if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "osx" } else if cfg!(target_os = "freebsd") { "freebsd" } else { "linux" }
 }
 
 fn java_platform() -> &'static str {
@@ -219,6 +221,53 @@ pub fn libraries(profile: &Profile) -> Vec<Download> {
     out
 }
 
+/// Координати бібліотек LWJGL для FreeBSD: ті самі модулі, для яких Mojang дає natives-linux.
+/// Власні збірки Mojang («3.4.3-mojang-2.15.0») відповідають звичайній версії LWJGL («3.4.3»).
+fn freebsd_native_coords(json: &Value) -> Vec<String> {
+    json["libraries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|lib| {
+            let p: Vec<&str> = lib["name"].as_str()?.split(':').collect();
+            let ["org.lwjgl", artifact, version, "natives-linux"] = p[..] else { return None };
+            let version = version.split("-mojang").next().unwrap_or(version);
+            Some(format!("org.lwjgl:{artifact}:{version}:natives-freebsd"))
+        })
+        .collect()
+}
+
+/// Бібліотеки LWJGL для FreeBSD з Maven Central. Контрольні суми беремо звідти ж.
+pub async fn freebsd_natives(profile: &Profile) -> Result<Vec<Download>> {
+    if !cfg!(target_arch = "x86_64") {
+        bail!("на FreeBSD гра працює лише на процесорах x86-64");
+    }
+    let mut out = Vec::new();
+    for coord in freebsd_native_coords(&profile.json) {
+        let Some(rel) = maven_path(&coord) else { continue };
+        let Some(safe) = net::safe_rel(&rel) else { bail!("підозріла назва бібліотеки: {coord}") };
+        let url = format!("{MAVEN_CENTRAL}/{rel}");
+        let path = paths::libraries().join(safe);
+        let sha1 = match net::get_bytes(&format!("{url}.sha1"), 1024).await {
+            Ok(b) => {
+                let s = String::from_utf8_lossy(&b).split_whitespace().next().unwrap_or_default().to_owned();
+                if s.len() != 40 || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
+                    bail!("неправильна контрольна сума для {coord}");
+                }
+                Some(s)
+            }
+            // Без інтернету працюємо з тим, що вже скачано.
+            Err(_) if path.exists() => None,
+            Err(e) => return Err(e.context(format!("немає бібліотеки {coord}"))),
+        };
+        out.push(Download { urls: vec![url], path, sha1, size: None, executable: false });
+    }
+    if out.is_empty() {
+        bail!("ця версія гри не підтримується на FreeBSD");
+    }
+    Ok(out)
+}
+
 pub fn client_jar(profile: &Profile) -> Result<Download> {
     let c = &profile.json["downloads"]["client"];
     Ok(Download {
@@ -272,6 +321,16 @@ pub fn java_exe(component: &str) -> PathBuf {
     } else {
         home.join("bin").join("java")
     }
+}
+
+/// Java з пакетів FreeBSD: Mojang не збирає Java для цієї системи.
+pub fn system_java(profile: &Profile) -> Result<PathBuf> {
+    let major = profile.json["javaVersion"]["majorVersion"].as_u64().unwrap_or(25);
+    let exe = PathBuf::from(format!("/usr/local/openjdk{major}/bin/java"));
+    if !exe.exists() {
+        bail!("Потрібна Java {major}. Встанови її командою: sudo pkg install openjdk{major}");
+    }
+    Ok(exe)
 }
 
 /// Чи веде відносне посилання `target`, розміщене в `link`, кудись усередині `home`.
@@ -357,6 +416,18 @@ mod tests {
         assert!(!valid_id("../26.3"));
         assert!(!valid_id("a/b"));
         assert!(!valid_id(""));
+    }
+
+    #[test]
+    fn freebsd_coords() {
+        let json = serde_json::json!({ "libraries": [
+            { "name": "org.lwjgl:lwjgl:3.4.3" },
+            { "name": "org.lwjgl:lwjgl:3.4.3:natives-linux" },
+            { "name": "org.lwjgl:lwjgl:3.4.3:natives-windows" },
+            { "name": "org.lwjgl:lwjgl-freetype:3.4.3-mojang-2.15.0:natives-linux" },
+            { "name": "com.mojang:jtracy:1.14.38:natives-linux" },
+        ]});
+        assert_eq!(freebsd_native_coords(&json), ["org.lwjgl:lwjgl:3.4.3:natives-freebsd", "org.lwjgl:lwjgl-freetype:3.4.3:natives-freebsd"]);
     }
 
     #[test]

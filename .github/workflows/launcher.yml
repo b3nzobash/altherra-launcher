@@ -1,4 +1,4 @@
-# Збирає лаунчер під Windows, macOS і Linux (glibc та musl), робить інсталятори й підписаний реліз.
+# Збирає лаунчер під Windows, macOS, FreeBSD і Linux (glibc та musl), робить інсталятори й підписаний реліз.
 # Версію визначає тег (або гілка при ручному запуску):
 #   launcher-v*  / гілка main     → Altherra (основна, з ліцензією Microsoft) — «останній» реліз
 #   offline-v*   / гілка offline  → Altherra Offline (лише вхід за ніком)
@@ -138,9 +138,32 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: macos, path: dist/* }
 
+  # GitHub не має своїх машин із FreeBSD, тож збираємо у віртуальній.
+  freebsd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          release: "15.2"
+          usesh: true
+          envs: "ALTHERRA_API CARGO_TERM_COLOR CARGO_FLAGS BIN"
+          prepare: pkg install -y rust pkgconf fontconfig libxkbcommon wayland mesa-libs libX11 libXcursor libXrandr libXi
+          run: |
+            set -eu
+            cargo test --release --locked $CARGO_FLAGS
+            cargo build --release --locked $CARGO_FLAGS
+            mkdir -p dist
+            cp target/release/altherra-launcher "dist/$BIN-freebsd-x64"
+            # Перевірка, що збірка справді запускається.
+            ALTHERRA_HOME=/tmp/al ALTHERRA_API=https://127.0.0.1:1 "dist/$BIN-freebsd-x64" --cli 2>&1 | grep -q "Помилка"
+            rm -rf target
+      - uses: actions/upload-artifact@v4
+        with: { name: freebsd, path: dist/* }
+
   release:
     if: startsWith(github.ref, 'refs/tags/launcher-v') || startsWith(github.ref, 'refs/tags/offline-v')
-    needs: [windows, linux-gnu, linux-musl, macos]
+    needs: [windows, linux-gnu, linux-musl, macos, freebsd]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -172,6 +195,7 @@ jobs:
             echo
             echo "- Windows 10/11 — \`$FILE-Setup-windows-x64.exe\`"
             echo "- Linux (glibc і musl) — \`$FILE-Setup-linux-x64.run\` (\`sh $FILE-Setup-linux-x64.run\`)"
+            echo "- FreeBSD 15 (x64) — \`$BIN-freebsd-x64\` (потрібні \`openjdk25\` і \`openal-soft\`)"
             echo "- macOS 11+ — \`$FILE-macos.zip\`"
             echo
             echo 'Встановлений лаунчер оновлюється сам — кнопка «Оновити» зверху.'
