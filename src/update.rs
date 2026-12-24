@@ -43,6 +43,8 @@ pub fn asset_name() -> Option<&'static str> {
         Some(if official { "altherra-launcher-linux-x64-musl" } else { "altherra-offline-linux-x64-musl" })
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         Some(if official { "altherra-launcher-linux-x64-gnu" } else { "altherra-offline-linux-x64-gnu" })
+    } else if cfg!(all(target_os = "freebsd", target_arch = "x86_64")) {
+        Some(if official { "altherra-launcher-freebsd-x64" } else { "altherra-offline-freebsd-x64" })
     } else {
         None
     }

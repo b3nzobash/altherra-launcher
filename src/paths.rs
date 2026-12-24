@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 
-/// Windows: %APPDATA%\.altherra · macOS: ~/Library/Application Support/altherra · Linux: ~/.altherra
+/// Windows: %APPDATA%\.altherra · macOS: ~/Library/Application Support/altherra · Linux і FreeBSD: ~/.altherra
 pub fn root() -> &'static PathBuf {
     ROOT.get_or_init(|| {
         if let Some(custom) = std::env::var_os("ALTHERRA_HOME") {
